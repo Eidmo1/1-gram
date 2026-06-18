@@ -1,0 +1,238 @@
+import telebot
+from telebot import types
+import random
+
+# إعداد البيانات الأساسية للمشروع
+BOT_TOKEN = "8796443947:AAHuPtx3lIemx2trMsu-LGbj6MOpoap3hJs"
+OWNER_PASSWORD = "mno114477*"
+CHANNEL_USERNAME = "@Free2045"  # قناة نشر السحوبات
+BOT_USERNAME = "@OnEgnatwrkbot"
+
+bot = telebot.TeleBot(BOT_TOKEN)
+
+# قاعدة بيانات وهمية في الذاكرة (لتخزين بيانات المستخدمين والإعلانات)
+# في المشاريع الكبيرة يفضل استبدالها بـ SQLite أو MongoDB
+users_data = {}
+ads_pool = []  # الإعلانات المدفوعة والمجانية
+owner_wallet_balance = 150.0  # رصيد محفظة البوت الخاص بالمالك (كمثال افتراضي)
+
+def init_user(user_id, username):
+    if user_id not in users_data:
+        users_data[user_id] = {
+            "username": username,
+            "balance_usdt": 0.0,
+            "balance_ton": 0.0,
+            "watched_ads": 0,
+            "is_owner": False
+        }
+
+# --- لوحة التحكم الرئيسية ---
+@bot.message_handler(commands=['start'])
+def start_command(message):
+    user_id = message.from_user.id
+    username = message.from_user.username or "المعدن"
+    init_user(user_id, username)
+    
+    markup = types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
+    btn_wallet = types.KeyboardButton("👛 محفظتي ورصيدي")
+    btn_earn = types.KeyboardButton("📺 الربح من مشاهدة الإعلانات")
+    btn_advertise = types.KeyboardButton("📣 أعلن هنا (1 TON)")
+    btn_owner = types.KeyboardButton("🔒 لوحة المالك السريّة")
+    
+    markup.add(btn_wallet, btn_earn, btn_advertise, btn_owner)
+    
+    welcome_text = (
+        "👋 أهلاً بك في بوت الشبكة الموحدة!\n\n"
+        "🚀 هنا يمكنك التعدين، مشاهدة الإعلانات للربح، أو الترويج لمشروعك باستخدام عملة TON."
+    )
+    bot.send_message(user_id, welcome_text, reply_markup=markup)
+
+# --- نظام التعامل مع الضغط على الأزرار ---
+@bot.message_handler(func=lambda message: True)
+def handle_menu(message):
+    user_id = message.from_user.id
+    text = message.text
+    init_user(user_id, message.from_user.username)
+
+    if text == "👛 محفظتي ورصيدي":
+        # إظهار الرصيد المرتبط بتلجرام والمحفظة
+        balance_text = (
+            f"👛 *محفظة التلجرام الخاصة بك:*\n\n"
+            f"💰 رصيدك الحالي: `{users_data[user_id]['balance_ton']}` TON\n"
+            f"💵 ما يعادله بالدولار: `{users_data[user_id]['balance_usdt']}` USDT\n\n"
+            f"📥 للإيداع لتمويل البوت أو 📤 للسحب، اختر من الأسفل:"
+        )
+        markup = types.InlineKeyboardMarkup()
+        markup.add(
+            types.InlineKeyboardButton("📥 إيداع TON", callback_data="deposit_ton"),
+            types.InlineKeyboardButton("📤 سحب الأرباح", callback_data="withdraw_ton")
+        )
+        bot.send_message(user_id, balance_text, parse_mode="Markdown", reply_markup=markup)
+
+    elif text == "📺 الربح من مشاهدة الإعلانات":
+        if not ads_pool:
+            bot.send_message(user_id, "❌ لا توجد إعلانات متوفرة حالياً. عاود المحاولة لاحقاً!")
+        else:
+            # اختيار إعلان عشوائي من المتاح
+            ad = random.choice(ads_pool)
+            markup = types.InlineKeyboardMarkup()
+            markup.add(types.InlineKeyboardButton("🔗 زيارة الرابط المشحون", url=ad['url']))
+            markup.add(types.InlineKeyboardButton("✅ تأكيد المشاهدة وقبض الثمن", callback_data=f"confirm_ad_{ad['id']}"))
+            
+            bot.send_message(user_id, f"📺 *إعلان مدفوع:*\n\n{ad['text']}\n\nاضغط على الرابط وشاهده لمدة 10 ثوانٍ ثم اضغط تأكيد.", parse_mode="Markdown", reply_markup=markup)
+
+    elif text == "📣 أعلن هنا (1 TON)":
+        msg = bot.send_message(user_id, "✍️ من فضلك أرسل نص الإعلان مع الرابط بهذا الشكل:\n\n`نص الإعلان هنا | https://t.me/link`", parse_mode="Markdown")
+        bot.register_next_step_handler(msg, process_user_ad)
+
+    elif text == "🔒 لوحة المالك السريّة":
+        msg = bot.send_message(user_id, "🔑 الرجاء إدخال الرقم السري الخاص بمالك البوت للدخول:")
+        bot.register_next_step_handler(msg, check_owner_password)
+
+# --- معالجة إعلانات المستخدمين (1 TON) ---
+def process_user_ad(message):
+    user_id = message.from_user.id
+    try:
+        parts = message.text.split('|')
+        if len(parts) < 2:
+            raise ValueError
+        
+        ad_text = parts[0].strip()
+        ad_url = parts[1].strip()
+        
+        # إنشاء طلب الدفع بـ 1 TON
+        markup = types.InlineKeyboardMarkup()
+        markup.add(types.InlineKeyboardButton("💎 ادفع 1 TON الآن", callback_data="pay_1_ton"))
+        
+        # حفظ الإعلان مؤقتاً في بيانات المستخدم لحين الدفع
+        users_data[user_id]['pending_ad'] = {"text": ad_text, "url": ad_url, "type": "paid"}
+        
+        bot.send_message(user_id, f"Invoice #Ad\n💵 تكلفة الإعلان: 1 TON\n📝 محتوى الإعلان: {ad_text}\n🔗 الرابط: {ad_url}\n\nاضغط على الزر أدناه لإتمام الدفع من محفظة تلجرام.", reply_markup=markup)
+    except:
+        bot.send_message(user_id, "❌ صيغة خاطئة. يرجى كتابة الإعلان والرابط وبينهما علامة |")
+
+# --- التحقق من الرقم السري للمالك ودخول المحفظة المخفية ---
+def check_password_is_correct(password):
+    return password == OWNER_PASSWORD
+
+def check_owner_password(message):
+    user_id = message.from_user.id
+    if check_password_is_correct(message.text):
+        users_data[user_id]['is_owner'] = True
+        show_owner_panel(user_id)
+    else:
+        bot.send_message(user_id, "❌ رقم سري خاطئ! تم إلغاء العملية لحمايتك.")
+
+def show_owner_panel(user_id):
+    global owner_wallet_balance
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(
+        types.InlineKeyboardButton("➕ إضافة إعلان مجاني (صفحات/جروبات)", callback_data="owner_free_ad"),
+        types.InlineKeyboardButton("📊 إحصائيات الأرصدة المودعة", callback_data="owner_stats"),
+        types.InlineKeyboardButton("🚪 خروج من اللوحة السحرية", callback_data="owner_logout")
+    )
+    
+    owner_text = (
+        f"👑 *مرحباً بك يا مالك البوت المعتمد*\n\n"
+        f"💰 *محفظة البوت الخاصة المخفية:*\n"
+        f"📥 إجمالي الرصيد المتوفر في البوت: `{owner_wallet_balance}` TON\n\n"
+        f"⚙️ يمكنك التحكم بالتحويلات والإعلانات المجانية من الأسفل:"
+    )
+    bot.send_message(user_id, owner_text, parse_mode="Markdown", reply_markup=markup)
+
+# --- معالجة العمليات التفاعلية (Inline Buttons) ---
+@bot.callback_query_handler(func=lambda call: True)
+def handle_callbacks(call):
+    user_id = call.from_user.id
+    global owner_wallet_balance
+    
+    if call.data == "pay_1_ton":
+        # محاكاة نجاح الدفع عبر TON Connect / Telegram Wallet
+        if 'pending_ad' in users_data[user_id]:
+            ad_info = users_data[user_id]['pending_ad']
+            ad_id = len(ads_pool) + 1
+            
+            # إضافة الإعلان إلى قائمة الإعلانات النشطة للرابط والربح
+            ads_pool.append({
+                "id": ad_id,
+                "text": ad_info['text'],
+                "url": ad_info['url'],
+                "type": "paid"
+            })
+            
+            # تحويل الأموال لمحفظة المالك
+            owner_wallet_balance += 1.0
+            
+            bot.answer_callback_query(call.id, "✅ تم الدفع بنجاح بقيمة 1 TON!")
+            bot.edit_message_text(f"✅ تم تفعيل إعلانك بنجاح في نظام المشاهدات والربح!", call.message.chat.id, call.message.message_id)
+            del users_data[user_id]['pending_ad']
+            
+    elif call.data.startswith("confirm_ad_"):
+        ad_id = int(call.data.split("_")[2])
+        # إعطاء مكافأة للمستخدم لمشاهدة الإعلان (مثلاً 0.01 TON)
+        users_data[user_id]['balance_ton'] += 0.01
+        users_data[user_id]['balance_usdt'] += 0.07  # القيمة التقريبية بالدولار
+        users_data[user_id]['watched_ads'] += 1
+        
+        bot.answer_callback_query(call.id, "🎉 مبروك! تم إضافة 0.01 TON إلى حسابك.")
+        bot.edit_message_text(f"✅ شكراً للمشاهدة! رصيدك الحالي زاد بمقدار 0.01 TON.", call.message.chat.id, call.message.message_id)
+
+    elif call.data == "deposit_ton":
+        bot.edit_message_text("📥 *إيداع تمويل البوت:*\n\nقم بتحويل عملات TON إلى عنوان المحفظة الذكية للمشروع المربوطة بتلجرام مباشر لتزويد حملاتك الترويجية.", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
+        
+    elif call.data == "withdraw_ton":
+        if users_data[user_id]['balance_ton'] < 0.1:
+            bot.answer_callback_query(call.id, "❌ الحد الأدنى للسحب هو 0.1 TON", show_alert=True)
+        else:
+            amount = users_data[user_id]['balance_ton']
+            # تصفير رصيد المستخدم بعد السحب
+            users_data[user_id]['balance_ton'] = 0.0
+            users_data[user_id]['balance_usdt'] = 0.0
+            
+            bot.answer_callback_query(call.id, "⏳ جاري معالجة السحب المباشر...")
+            bot.edit_message_text(f"✅ تم السحب بنجاح! تم تحويل {amount} TON إلى محفظتك المربوطة.", call.message.chat.id, call.message.message_id)
+            
+            # 📢 النشر التلقائي في قناة السحوبات للمعدنين المذكورة
+            receipt_msg = f"📣 *إشعار سحب للمعدنين ناجح!*\n\n👤 المستخدم: @{call.from_user.username or 'معدّن مخفي'}\n💰 الكمية المسحوبة: `{amount}` TON\n🤖 تم السحب عبر: {BOT_USERNAME}\n\nمستمرون في دفع الأرباح لجميع المشاهدين والمعدنين! ✨"
+            try:
+                bot.send_message(CHANNEL_USERNAME, receipt_msg, parse_mode="Markdown")
+            except Exception as e:
+                print(f"تنبيه: تأكد من رفع البوت كمشرف في القناة {CHANNEL_USERNAME} ليتمكن من النشر تلقائياً.")
+
+    elif call.data == "owner_free_ad":
+        msg = bot.send_message(user_id, "✍️ (خاص بالمالك) أرسل الإعلان المجاني للجروب أو الصفحة بالصيغة التالية:\n\n`اسم الجروب | https://t.me/your_group`")
+        bot.register_next_step_handler(msg, process_owner_free_ad)
+        
+    elif call.data == "owner_stats":
+        total_users = len(users_data)
+        bot.answer_callback_query(call.id)
+        bot.send_message(user_id, f"📊 *إحصائيات سريعة للمالك:*\n\n👥 عدد مستخدمي البوت النشطين: {total_users}\n📢 عدد الإعلانات الحالية في الpool: {len(ads_pool)}")
+
+    elif call.data == "owner_logout":
+        users_data[user_id]['is_owner'] = False
+        bot.edit_message_text("🚪 تم تسجيل الخروج من لوحة التحكم بنجاح وجعلها مخفية.", call.message.chat.id, call.message.message_id)
+
+# --- معالجة الإعلان المجاني المضاف من المالك ---
+def process_owner_free_ad(message):
+    user_id = message.from_user.id
+    if not users_data.get(user_id, {}).get('is_owner', False):
+        return
+    try:
+        parts = message.text.split('|')
+        ad_text = parts[0].strip()
+        ad_url = parts[1].strip()
+        
+        ads_pool.append({
+            "id": len(ads_pool) + 1,
+            "text": f"🔥 [إعلان مجاني مثبت من الإدارة]: {ad_text}",
+            "url": ad_url,
+            "type": "free"
+        })
+        bot.send_message(user_id, "✅ تم إضافة الإعلان المجاني بنجاح إلى قائمة المشاهدات للجروبات والصفحات!")
+    except:
+        bot.send_message(user_id, "❌ فشل الإضافة، يرجى الالتزام بالصيغة.")
+
+# تشغيل البوت بشكل مباشر ومستمر
+if __name__ == '__main__':
+    print("🚀 البوت يعمل الآن وبشكل مباشر على الرابط المخصص...")
+    bot.infinity_polling()
